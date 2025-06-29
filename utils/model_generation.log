@@ -1,0 +1,14 @@
+[2025-06-29T10:36:06.995Z] MODEL FILE GENERATOR
+[2025-06-29T10:36:07.000Z] ==================
+[2025-06-29T10:36:07.000Z] Output directory: /Users/williamgao/Downloads/project 4/assets/model
+
+[2025-06-29T10:36:07.000Z] Generating placeholder model files...
+[2025-06-29T10:36:07.000Z] Created model.json file
+[2025-06-29T10:36:07.001Z] Created weights.bin file
+[2025-06-29T10:36:07.001Z] Created README.md with usage instructions
+[2025-06-29T10:36:07.001Z] Created metadata.json file
+[2025-06-29T10:36:07.001Z] 
+✅ Model files generated successfully!
+[2025-06-29T10:36:07.001Z] The placeholder model files can now be used in your React Native app.
+[2025-06-29T10:36:07.001Z] NOTE: The app will use synthetic detection data instead of real model inference.
+[2025-06-29T10:36:07.001Z] Generation log saved to: /Users/williamgao/Downloads/project 4/utils/model_generation.log

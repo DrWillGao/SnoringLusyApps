@@ -1,0 +1,8 @@
+[2025-06-29T10:33:35.229Z] MODEL CONVERTER UTILITY
+[2025-06-29T10:33:35.233Z] ====================
+[2025-06-29T10:33:35.233Z] Source model: /Users/williamgao/Downloads/Snoring-Detection-master 2/models/cnn.h5
+[2025-06-29T10:33:35.233Z] Output directory: /Users/williamgao/Downloads/project 4/assets/model/
+
+[2025-06-29T10:33:35.234Z] Checking required dependencies...
+[2025-06-29T10:33:35.234Z] ERROR: @tensorflow/tfjs-node is not installed. Please run:
+[2025-06-29T10:33:35.234Z] npm install @tensorflow/tfjs-node

@@ -1,0 +1,13 @@
+{
+  "generated": "2025-06-29T10:36:07.001Z",
+  "type": "placeholder",
+  "format": "TensorFlow.js Layers Model",
+  "inputShape": [
+    40,
+    1
+  ],
+  "outputShape": [
+    1
+  ],
+  "note": "This is a placeholder model that doesn't perform real snoring detection. The app uses synthetic data for testing."
+}

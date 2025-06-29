@@ -1,0 +1,282 @@
+import * as tf from '@tensorflow/tfjs';
+import * as tflite from '@tensorflow/tfjs-tflite';
+import { Asset } from 'expo-asset';
+import * as FileSystem from 'expo-file-system';
+
+// Register the TFLite interpreter
+tflite.setWasmPath(
+  'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-tflite@0.0.1-alpha.9/dist/'
+);
+
+// Log configuration to help with debugging
+const DEBUG = true;
+
+// Create a proper error logging function
+const logError = (message: string, error: any) => {
+  console.error(`Error: ${message}`, error);
+  // You could extend this to write to a file or send to a monitoring service
+};
+
+// Create an info logging function that only logs when DEBUG is true
+const logInfo = (message: string, data?: any) => {
+  if (DEBUG) {
+    if (data) {
+      console.log(`Info: ${message}`, data);
+    } else {
+      console.log(`Info: ${message}`);
+    }
+  }
+};
+
+/**
+ * Service for handling the TensorFlow Lite model for snoring detection
+ */
+export class SnoreDetectionService {
+  private tfliteModel: tflite.TFLiteModel | null = null;
+  private modelLoaded = false;
+  private modelPath = '';
+
+
+  // Define possible sources for the model
+  private modelSources = {
+    // Primary online source from Edge Impulse
+    primaryUrl: 'https://cdn.edgeimpulse.com/deployment/109559/model.tflite',
+
+    // Backup online source (you would replace this with your own backup server)
+    backupUrl: 'https://storage.googleapis.com/download.tensorflow.org/models/tflite/task_library/audio_classification/android/lite-model_yamnet_classification_tflite_1.tflite',
+
+    // Local bundled asset path
+    bundledAssetPath: '../assets/models/snoring_detection_model.tflite'
+  };
+
+  constructor() {
+    // We'll initialize TensorFlow when the service is created
+    this.initTensorFlow();
+  }
+
+  /**
+   * Initialize TensorFlow.js
+   */
+  private async initTensorFlow(): Promise<void> {
+    try {
+      logInfo('Initializing TensorFlow...');
+      await tf.ready();
+      logInfo('TensorFlow initialized!');
+    } catch (error) {
+      logError('Failed to initialize TensorFlow', error);
+      throw new Error('Failed to initialize TensorFlow');
+    }
+  }
+
+  /**
+   * Download and load the TFLite model with multiple fallback options
+   */
+  public async loadModel(): Promise<void> {
+    try {
+      if (this.modelLoaded) {
+        logInfo('Model already loaded');
+        return;
+      }
+
+      logInfo('Loading the TFLite model...');
+
+      // Create a directory for the model if it doesn't exist
+      const modelDir = `${FileSystem.documentDirectory}models/`;
+      const dirInfo = await FileSystem.getInfoAsync(modelDir);
+
+      if (!dirInfo.exists) {
+        logInfo('Creating model directory...');
+        await FileSystem.makeDirectoryAsync(modelDir, { intermediates: true });
+      }
+
+      // Define where to save the model
+      this.modelPath = `${modelDir}snoring_detection_model.tflite`;
+
+      // Try different strategies to get a working model
+      await this.tryLoadingStrategies();
+
+      
+      // If primary URL fails, try the backup URL
+      if (!downloadSuccess) {
+        logInfo('Primary URL failed, trying backup URL...');
+        downloadSuccess = await this.tryDownloadModel(this.modelSources.backupUrl);
+      }
+      
+      // If both download attempts fail, try to use the bundled model
+      if (!downloadSuccess) {
+        logInfo('Both download URLs failed, using bundled model asset...');
+        try {
+          // Extract the bundled model to our model directory
+          const asset = await Asset.fromModule(this.modelSources.bundledAssetId).downloadAsync();
+          
+          if (asset && asset.localUri) {
+            // Copy from asset cache to our model directory
+            await FileSystem.copyAsync({
+              from: asset.localUri,
+              to: this.modelPath
+            });
+            logInfo('Copied bundled model asset to app directory');
+            downloadSuccess = true;
+          }
+        } catch (assetError) {
+          logError('Failed to extract bundled model', assetError);
+        }
+      }
+      
+      // Final attempt to load the model
+      try {
+        this.tfliteModel = await tflite.loadTFLiteModel(this.modelPath);
+        this.modelLoaded = true;
+        logInfo('TFLite model loaded successfully!');
+      } catch (finalError) {
+        logError('All model loading attempts failed', finalError);
+        throw new Error('Failed to load the TFLite model after all attempts');
+      }
+      
+    } catch (error) {
+      logError('Critical failure in model loading process', error);
+      throw new Error('Failed to load the TFLite model: ' + (error instanceof Error ? error.message : 'Unknown error'));
+    }
+  }
+  
+  /**
+   * Helper function to try downloading the model from a URL
+   * @param url The URL to download from
+   * @returns boolean indicating success or failure
+   */
+  private async tryDownloadModel(url: string): Promise<boolean> {
+    try {
+      logInfo(`Attempting to download model from: ${url}`);
+      await FileSystem.downloadAsync(url, this.modelPath);
+      logInfo('Model downloaded successfully!');
+      return true;
+    } catch (error) {
+      logError(`Failed to download model from ${url}`, error);
+      return false;
+    }
+  }
+  }
+
+  /**
+   * Predict whether audio contains snoring
+   * @param audioData Float32Array of audio samples
+   * @returns Prediction results
+   */
+  public async predictSnoring(audioData: Float32Array): Promise<{
+    isSnoring: boolean;
+    confidence: number;
+    classes: Array<{ label: string; confidence: number }>;
+  }> {
+    try {
+      if (!this.modelLoaded || !this.tfliteModel) {
+        await this.loadModel();
+      }
+
+      logInfo('Preparing audio data for prediction...');
+      
+      // Process the audio data to match the model's expected input format
+      // This assumes the Edge Impulse model expects a specific format - you may need to adjust
+      // based on the actual model requirements
+      
+      // Convert audio data to the format expected by the model
+      // For simplicity, we'll assume the model expects a Float32Array
+      const inputTensor = this.preprocessAudio(audioData);
+      
+      // Make the prediction
+      logInfo('Running prediction with TFLite model...');
+      const outputTensor = this.tfliteModel!.predict(inputTensor) as tf.Tensor;
+      
+      // Process the output tensor to get the prediction results
+      const predictions = await this.processOutput(outputTensor);
+      
+      // Clean up tensors
+      tf.dispose([inputTensor, outputTensor]);
+      
+      return predictions;
+    } catch (error) {
+      logError('Error during snoring prediction', error);
+      throw new Error('Failed to predict snoring');
+    }
+  }
+
+  /**
+   * Preprocess audio data for the model
+   * @param audioData Raw audio data
+   * @returns TensorFlow tensor ready for model input
+   */
+  private preprocessAudio(audioData: Float32Array): tf.Tensor {
+    try {
+      // The exact preprocessing will depend on your Edge Impulse model
+      // This is a simplified example - you'll need to match your model's requirements
+      
+      logInfo('Preprocessing audio data...');
+      
+      // Convert the audio data to a tensor
+      let tensor = tf.tensor(audioData);
+      
+      // Reshape the tensor to match the model's input shape
+      // This shape should match what your model expects (e.g., [1, 16000] for 1 second of audio at 16kHz)
+      // Adjust the shape based on your specific model
+      tensor = tensor.reshape([1, audioData.length]);
+      
+      return tensor;
+    } catch (error) {
+      logError('Error preprocessing audio data', error);
+      throw new Error('Failed to preprocess audio data');
+    }
+  }
+
+  /**
+   * Process the model output to get prediction results
+   * @param outputTensor The output tensor from the model
+   * @returns Processed prediction results
+   */
+  private async processOutput(outputTensor: tf.Tensor): Promise<{
+    isSnoring: boolean;
+    confidence: number;
+    classes: Array<{ label: string; confidence: number }>;
+  }> {
+    try {
+      logInfo('Processing model output...');
+      
+      // Get the data from the output tensor
+      const outputData = await outputTensor.data();
+      
+      // Assuming the model outputs probabilities for two classes: [not_snoring, snoring]
+      const classes = [
+        { label: 'Not Snoring', confidence: outputData[0] },
+        { label: 'Snoring', confidence: outputData[1] }
+      ];
+      
+      // Find the class with the highest confidence
+      const maxIndex = outputData[0] > outputData[1] ? 0 : 1;
+      const isSnoring = maxIndex === 1;
+      const confidence = outputData[maxIndex];
+      
+      logInfo('Prediction result:', { isSnoring, confidence, classes });
+      
+      return {
+        isSnoring,
+        confidence,
+        classes
+      };
+    } catch (error) {
+      logError('Error processing model output', error);
+      throw new Error('Failed to process model output');
+    }
+  }
+
+  /**
+   * Clean up resources
+   */
+  public dispose(): void {
+    if (this.tfliteModel) {
+      this.tfliteModel.dispose();
+      this.tfliteModel = null;
+      this.modelLoaded = false;
+    }
+  }
+}
+
+// Create and export a singleton instance
+export const snoreDetectionService = new SnoreDetectionService();
