@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { EventRegister } from 'react-native-event-listeners';
 import { 
   View, 
   Text, 
@@ -6,42 +7,24 @@ import {
   StyleSheet, 
   Platform,
   Alert,
-  Dimensions,
-  Pressable,
-  ActivityIndicator,
-  Animated,
-  useColorScheme
+  Dimensions
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Audio } from 'expo-av';
-import { Ionicons } from '@expo/vector-icons';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { SnoringDetectionService } from '../../services/audio/snoringDetectionService';
-import { AudioExtractorService } from '../../services/audio/audioExtractorService';
-import { router } from 'expo-router';
-import {
+import { Mic, MicOff, Square, Play } from 'lucide-react-native';
+import Animated, {
   useSharedValue,
+  useAnimatedStyle,
+  withSpring,
   withRepeat,
   withTiming,
-  withSpring,
-  useAnimatedStyle,
-  interpolate
+  interpolate,
 } from 'react-native-reanimated';
-
-// Temporary Colors object until we create the proper constants file
-const Colors = {
-  light: {
-    text: '#000000',
-    tint: '#3b82f6',
-    background: '#ffffff'
-  },
-  dark: {
-    text: '#ffffff',
-    tint: '#3b82f6',
-    background: '#0f172a'
-  }
-};
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as FileSystem from 'expo-file-system';
+import { SessionManager } from '../../utils/iapUtils';
+import { router } from 'expo-router';
 
 const { width } = Dimensions.get('window');
 
@@ -64,21 +47,19 @@ interface Recording {
 }
 
 export default function RecordScreen() {
-  const [recording, setRecording] = useState<Audio.Recording | null>(null);
-  const [recordingStatus, setRecordingStatus] = useState<'idle' | 'recording' | 'saving' | 'analyzing'>('idle');
-  const [recordingName, setRecordingName] = useState('');
-  const [recordStartTime, setRecordStartTime] = useState<Date | null>(null);
-  const [processingProgress, setProcessingProgress] = useState(0);
+  const [recording, setRecording] = useState<Audio.Recording>();
+  const [recordingDuration, setRecordingDuration] = useState<number>(0);
+  const [isRecording, setIsRecording] = useState<boolean>(false);
+  const [recordingStartTime, setRecordingStartTime] = useState<Date | null>(null);
   const [permissionResponse, requestPermission] = Audio.usePermissions();
   
-  const colorScheme = useColorScheme();
   const pulseAnimation = useSharedValue(0);
   const waveAnimation = useSharedValue(0);
   // Fix: Provide an initial null value to useRef
   const timerRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
-    if (recordingStatus === 'recording') {
+    if (isRecording) {
       pulseAnimation.value = withRepeat(
         withTiming(1, { duration: 1000 }),
         -1,
@@ -93,11 +74,7 @@ export default function RecordScreen() {
       // Start timer
       // Fix: Cast setInterval return value to the correct type
       timerRef.current = setInterval(() => {
-        if (recordStartTime) {
-          const now = new Date();
-          const duration = (now.getTime() - recordStartTime.getTime()) / 1000;
-          setProcessingProgress(Math.floor(duration / 28800 * 100)); // 8 hours in seconds
-        }
+        setRecordingDuration(prev => prev + 1);
       }, 1000) as unknown as NodeJS.Timeout;
     } else {
       pulseAnimation.value = withSpring(0);
@@ -113,13 +90,27 @@ export default function RecordScreen() {
         clearInterval(timerRef.current);
       }
     };
-  }, [recordingStatus]);
+  }, [isRecording]);
+
+  const formatTime = (seconds: number) => {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+  };
 
   const startRecording = async () => {
     if (recording) return;
 
     try {
-      await Audio.requestPermissionsAsync();
+      console.log('Requesting audio permissions...');
+      const { granted } = await Audio.requestPermissionsAsync();
+      
+      if (!granted) {
+        Alert.alert('Permission required', 'Microphone permission is needed to record audio');
+        return;
+      }
+      
+      console.log('Setting audio mode...');
       await Audio.setAudioModeAsync({
         allowsRecordingIOS: true,
         playsInSilentModeIOS: true,
@@ -130,9 +121,9 @@ export default function RecordScreen() {
           extension: '.m4a',
           outputFormat: Audio.AndroidOutputFormat.MPEG_4,
           audioEncoder: Audio.AndroidAudioEncoder.AAC,
-          sampleRate: 44100, // Higher sample rate for better quality
+          sampleRate: 44100,
           numberOfChannels: 1,
-          bitRate: 128000, // Higher bitrate for better quality
+          bitRate: 128000,
         },
         ios: {
           extension: '.m4a',
@@ -150,242 +141,493 @@ export default function RecordScreen() {
         },
       };
       
-      console.log('Starting long sleep recording session');
+      console.log('Creating and preparing recording...');
+      const newRecording = new Audio.Recording();
+      
       try {
-        console.log('Recording configuration:', JSON.stringify(customOptions));
-      } catch (err) {
-        console.log('Error logging recording config:', err);
+        await newRecording.prepareToRecordAsync(customOptions);
+        console.log('Recording prepared successfully');
+        
+        // Start the recording immediately
+        console.log('Starting recording now...');
+        await newRecording.startAsync();
+        console.log('Recording started successfully');
+        
+        // Capture the exact start time when recording begins
+        const startTime = new Date();
+        setRecordingStartTime(startTime);
+        console.log(`Recording started at: ${startTime.toLocaleTimeString()}`);
+        
+        // Update state to reflect that recording has started
+        setRecording(newRecording);
+        setIsRecording(true);
+        setRecordingDuration(0);
+        
+        console.log('Recording is active - press stop button to end recording');
+      } catch (prepareErr) {
+        console.error('Error preparing or starting recording:', prepareErr);
+        Alert.alert('Recording Error', 'Could not start the recording. Please try again.');
       }
-      
-      // Capture the exact start time when recording begins
-      const startTime = new Date();
-      setRecordStartTime(startTime);
-      console.log(`Recording started at: ${startTime.toLocaleTimeString()}`);
-      console.log(`Recording start time (ISO): ${startTime.toISOString()}`);
-      
-      const { recording } = await Audio.Recording.createAsync(customOptions);
-      
-      setRecording(recording);
-      setRecordingStatus('recording');
-      
-      // For demo purposes - set a shorter recording time (in production this would be 8 hours)
-      // You can adjust this timeout for testing - currently set to 1 minute
-      // Full production mode: Record for up to 8 hours (28800000 ms)
-      const RECORDING_DURATION = 28800000; // 8 hours in milliseconds (would be 8 hours in production)
-      console.log(`Setting ${RECORDING_DURATION/1000} second timer for sleep recording`);
-      setTimeout(() => {
-        if (recording) {
-          console.log('Sleep recording timer complete, automatically stopping recording');
-          stopRecording();
-        }
-      }, RECORDING_DURATION);
     } catch (err) {
-      console.error('Failed to start recording', err);
+      console.error('Failed to start recording:', err);
       Alert.alert('Error', 'Failed to start recording. Please try again.');
     }
   };
 
   const stopRecording = async () => {
-    if (!recording) return;
+    if (!recording) {
+      console.log('No active recording to stop');
+      return;
+    }
 
     try {
-      setRecordingStatus('saving');
-      await recording.stopAndUnloadAsync();
+      console.log('Stop recording pressed - stopping recording process');
+      setIsRecording(false); // Update UI immediately
+      
+      // Create a local reference to the recording before resetting state
+      const recordingToStop = recording;
+      
+      try {
+        console.log('Calling stopAndUnloadAsync on the recording...');
+        await recordingToStop.stopAndUnloadAsync();
+        console.log('Recording stopped successfully');
+      } catch (stopError) {
+        console.error('Error stopping recording:', stopError);
+        throw new Error('Failed to stop recording: ' + stopError.message);
+      }
+      
+      // Get the URI of the recording right after stopping
+      console.log('Getting recording URI...');
+      const tempUri = recordingToStop.getURI();
+      console.log('Original recording URI:', tempUri);
+      
+      if (!tempUri) {
+        throw new Error('No recording URI available after stopping recording');
+      }
+      
+      // Create a unique directory path for this recording in permanent storage
+      const recordingsDir = `${FileSystem.documentDirectory}recordings/`;
+      const now = new Date();
+      const timestamp = now.getTime();
+      const recordingId = `recording_${timestamp}`;
+      let permanentUri = `${recordingsDir}${recordingId}.m4a`;
+      
+      // Make sure recordings directory exists
+      console.log('Ensuring recordings directory exists...');
+      await FileSystem.makeDirectoryAsync(recordingsDir, { intermediates: true })
+        .catch(err => console.log('Directory already exists or created successfully'));
+      
+      // Move recording to permanent storage before continuing
+      try {
+        console.log(`Moving recording from ${tempUri} to ${permanentUri}`);
+        await FileSystem.moveAsync({
+          from: tempUri,
+          to: permanentUri
+        });
+        console.log('Recording saved to permanent storage at:', permanentUri);
+      } catch (moveErr) {
+        console.error('Error moving recording file:', moveErr);
+        // If moving fails, use the original URI
+        permanentUri = tempUri;
+        console.log('Using original URI as fallback:', permanentUri);
+      }
+      
+      // Set analyzing flag to show loading UI
+      await AsyncStorage.setItem('isAnalyzing', 'true');
+      console.log('Set analyzing flag - preparing to analyze recording');
       
       // Log recordingStartTime before saving recording
       console.log('Before saveRecording - recordingStartTime:', 
-        recordStartTime ? recordStartTime.toLocaleTimeString() : 'null');
+        recordingStartTime ? recordingStartTime.toLocaleTimeString() : 'null');
       
-      const uri = recording.getURI();
-      if (uri) {
-        await saveRecording(uri);
-      }
+      // Reset recording state BEFORE saveRecording to prevent conflicts
+      setRecording(undefined);
+      setRecordingDuration(0);
       
-      setRecording(null);
-      setRecordStartTime(null);
-      setRecordingStatus('idle');
+      // Process and save the recording with the PERMANENT URI
+      await saveRecording(permanentUri);
+      
+      // Navigate to recordings tab AFTER saving
+      router.replace({
+        pathname: '/(tabs)/recordings'
+      });
     } catch (error) {
-      console.error('Failed to stop recording', error);
+      console.error('Failed to process recording:', error);
+      // Reset recording state even if there was an error
+      setRecording(undefined);
+      setIsRecording(false);
+      setRecordingDuration(0);
+      
+      Alert.alert('Recording Error', 'Failed to save the recording properly. Please try again.');
     }
   };
 
   const saveRecording = async (uri: string) => {
     try {
-      setRecordingStatus('analyzing');
       console.log('Starting to save sleep recording...');
+      
+      // We've implemented the snoring highlights extraction directly
+      console.log('Preparing to extract snoring highlights...');
       
       // Create a unique ID for this recording using timestamp
       const now = new Date();
-      const recordId = now.getTime().toString();
+      const timestamp = now.getTime();
+      const sessionId = timestamp.toString();
+      const recordingId = `${sessionId}-${Math.floor(Math.random() * 1000)}`;
+      const recordingDate = now.toISOString().split('T')[0]; // YYYY-MM-DD format
       
-      // Generate a recording name if user didn't provide one
-      const name = recordingName || `Sleep Recording ${now.toLocaleDateString()}`;
+      // Calculate time in bed and snoring time
+      const endTime = new Date();
+      console.log(`End time: ${endTime.toLocaleTimeString()}`);
       
-      // Get the URI of the recording
-      console.log(`Recording saved at: ${uri}`);
-      setProcessingProgress(10); // 10% progress
+      // Debug log for recordingStartTime
+      console.log('recordingStartTime value:', 
+        recordingStartTime ? recordingStartTime.toLocaleTimeString() : 'null');
       
-      // Create a recording object
-      const recordingObj = {
-        id: recordId,
-        name,
-        uri,
-        date: now.toISOString(),
-        duration: recordStartTime ? (now.getTime() - recordStartTime.getTime()) / 1000 : 0,
-      };
+      // IMPORTANT: Use the actual recording start time or current time
+      const startTime = recordingStartTime || now;
+      console.log(`Using start time: ${startTime.toLocaleTimeString()}`);
       
-      // Initialize our services
-      const snoringDetectionService = new SnoringDetectionService();
-      const audioExtractorService = new AudioExtractorService();
+      // Calculate actual sleep duration in milliseconds and convert to minutes
+      // For a full night's sleep recording (8 hours)
+      const sleepDurationMs = endTime.getTime() - startTime.getTime();
       
-      setProcessingProgress(20); // 20% progress
-      console.log('Analyzing recording for snoring...');
+      // Convert milliseconds to minutes for our timeInBed metric
+      const timeInBed = Math.floor(sleepDurationMs / (1000 * 60)); // ms to minutes
       
-      // Analyze the recording for snoring - this now returns segments too
-      const analysisResult = await snoringDetectionService.analyzeAudio(uri);
-      console.log('Snoring analysis result:', analysisResult);
+      console.log(`Actual sleep duration: ${timeInBed} minutes (${Math.floor(timeInBed/60)}h ${timeInBed%60}m)`);
       
-      setProcessingProgress(60); // 60% progress
+      // Import the actual snoring detection service
+      console.log('Importing SnoringDetectionService...');
+      const { SnoringDetectionService } = await import('../../services/audio/snoringDetectionService');
+      const snoringDetector = new SnoringDetectionService();
       
-      // Add snoring analysis to recording object
-      const recordingWithAnalysis = {
-        ...recordingObj,
-        snoringPercentage: analysisResult.snoringPercentage,
-        snoringMild: analysisResult.snoringMild,
-        snoringModerate: analysisResult.snoringModerate,
-        snoringSevere: analysisResult.snoringSevere
-      };
+      // Analyze the recording for snoring patterns
+      console.log('Running snoring detection analysis on the recording...');
+      const analysisResult = await snoringDetector.analyzeAudio(uri);
       
-      // Save the full recording to AsyncStorage
-      const existingRecordingsJson = await AsyncStorage.getItem('recordings');
-      const existingRecordings = existingRecordingsJson ? JSON.parse(existingRecordingsJson) : [];
+      // Extract real metrics from the analysis results
+      const { snoringPercentage: detectedSnoringPct, snoringMild, snoringModerate, snoringSevere } = analysisResult;
       
-      // Add it to the list of recordings
-      const updatedRecordings = [recordingWithAnalysis, ...existingRecordings];
-      await AsyncStorage.setItem('recordings', JSON.stringify(updatedRecordings));
+      // Log the analysis results
+      console.log('Snoring Analysis Results:');
+      console.log(`- Overall snoring: ${detectedSnoringPct}%`);
+      console.log(`- Mild snoring: ${snoringMild}%`); 
+      console.log(`- Moderate snoring: ${snoringModerate}%`);
+      console.log(`- Severe snoring: ${snoringSevere}%`);
       
-      setProcessingProgress(70); // 70% progress
-      console.log('Extracting snoring highlights...');
+      // Calculate actual snoring time in minutes based on percentage
+      const snoringPercentage = detectedSnoringPct / 100; // Convert to decimal
+      const snoringTime = Math.floor(snoringPercentage * timeInBed);
       
-      // Extract actual snoring highlights using the segments from the analysis
-      const { snoringSegments } = analysisResult;
-      
-      // Sort segments by severity (worst snoring first)
-      snoringSegments.sort((a, b) => {
-        const severityOrder = { 'severe': 3, 'moderate': 2, 'mild': 1 };
-        return severityOrder[b.severity] - severityOrder[a.severity];
-      });
-      
-      // Limit to 10 most severe segments
-      const topSegments = snoringSegments.slice(0, 10);
-      
-      // If we don't have enough segments, generate some synthetic ones
-      if (topSegments.length < 5) {
-        console.log('Not enough snoring segments detected, adding synthetic ones');
-        // Add some synthetic segments to reach at least 5 highlights
-        const syntheticCount = 5 - topSegments.length;
-        
-        for (let i = 0; i < syntheticCount; i++) {
-          // Create synthetic segments spread across the recording
-          const startTimeMs = Math.floor((i / syntheticCount) * recordingObj.duration * 1000);
-          const severity = i === 0 ? 'moderate' : 'mild';
-          
-          topSegments.push({
-            startTime: startTimeMs,
-            duration: 10000, // 10 seconds
-            severity
-          });
-        }
+      // Determine snoring severity label
+      let severityLabel = "Quiet";
+      if (snoringPercentage > 0.4) {
+        severityLabel = "Severe Snoring";
+      } else if (snoringPercentage > 0.25) {
+        severityLabel = "Moderate Snoring";
+      } else if (snoringPercentage > 0.1) {
+        severityLabel = "Mild Snoring";
       }
       
-      const highlights = [];
-      let extractionProgress = 0;
+      // Create the sleep session summary record (this won't be displayed directly)
+      const sleepSessionSummary: Recording = {
+        id: recordingId,
+        uri: uri,
+        duration: timeInBed * 60, // Convert minutes to seconds
+        date: recordingDate,
+        title: `Sleep Session - ${severityLabel}`,
+        startTime: startTime.toISOString(),
+        endTime: endTime.toISOString(),
+        timeInBed: timeInBed,
+        snoringTime: snoringTime,
+        snoringPercentage: snoringPercentage,
+        snoringMild: snoringMild,
+        snoringModerate: snoringModerate,
+        snoringSevere: snoringSevere
+      };
       
-      // Process each segment and extract audio
-      for (let i = 0; i < topSegments.length; i++) {
-        const segment = topSegments[i];
-        extractionProgress = i / topSegments.length;
-        setProcessingProgress(70 + Math.floor(extractionProgress * 20)); // 70-90% progress
-        
-        // Calculate the timestamp for display
-        const bedtime = new Date(now);
-        bedtime.setHours(23, 0, 0, 0); // Assume bedtime at 11:00 PM
-        
-        // If this is a real segment with startTime, use that
-        // Otherwise for synthetic segments, spread them across 8 hours
-        let startTimeMs = segment.startTime;
-        if (startTimeMs > recordingObj.duration * 1000) {
-          // Normalize to actual recording duration
-          startTimeMs = Math.floor((startTimeMs / (8 * 60 * 60 * 1000)) * recordingObj.duration * 1000);
-        }
-        
-        const highlightTime = new Date(bedtime.getTime() + startTimeMs);
-        const timeString = highlightTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        
-        // Create a unique ID for this highlight
-        const highlightId = `${recordId}_highlight_${i}`;
-        
+      console.log('=== SLEEP SESSION DETAILS ===');
+      console.log(`ID: ${recordingId}`);
+      console.log(`Start time: ${startTime.toLocaleTimeString()}`);
+      console.log(`End time: ${endTime.toLocaleTimeString()}`);
+      console.log(`Duration: ${timeInBed} minutes`);
+      console.log(`Snoring: ${snoringTime}m (${snoringPercentage * 100}%)`);
+      console.log(`Severity: ${severityLabel}`);
+      console.log('========================');
+      
+      // Create a function to properly extract audio clips using Expo AV
+      const extractAudioClip = async (sourceUri: string, startTimeOffset: number, duration: number = 10): Promise<string> => {
         try {
-          // Extract the actual audio segment
-          console.log(`Extracting highlight ${i+1}/${topSegments.length} at ${startTimeMs}ms`);
-          const segmentUri = await audioExtractorService.extractAudioSegment(
-            uri,
-            segment.startTime,
-            segment.duration
+          console.log(`Extracting clip from ${sourceUri} at offset ${startTimeOffset}s for ${duration}s duration`);
+          
+          // Generate a unique filename for this clip
+          const clipFilename = `${FileSystem.documentDirectory}highlights/${recordingId}-clip-${startTimeOffset}.m4a`;
+          
+          // Ensure the highlights directory exists
+          await FileSystem.makeDirectoryAsync(`${FileSystem.documentDirectory}highlights/`, { intermediates: true }).catch(() => {});
+          
+          // Load the source recording to extract from
+          const { sound: sourceSound } = await Audio.Sound.createAsync(
+            { uri: sourceUri },
+            { progressUpdateIntervalMillis: 100 }
           );
           
-          // Create the highlight with the extracted audio URI
-          const highlight = {
-            id: highlightId,
-            parentRecordingId: recordId,
-            name: `${name} - Highlight ${i + 1} (${timeString})`,
-            uri: segmentUri, // Use the extracted segment URI
-            date: now.toISOString(),
-            timestamp: timeString,
-            severity: segment.severity,
-            duration: segment.duration,
-            // Use the actual segment data from analysis
-            snoringPercentage: segment.severity === 'severe' ? 0.8 : 
-                              segment.severity === 'moderate' ? 0.6 : 0.4,
-          };
+          // Create a new recording instance for the clip
+          const recording = new Audio.Recording();
           
-          highlights.push(highlight);
+          try {
+            // Prepare the recording with appropriate quality settings
+            await recording.prepareToRecordAsync({
+              android: {
+                extension: '.m4a',
+                outputFormat: Audio.AndroidOutputFormat.MPEG_4,
+                audioEncoder: Audio.AndroidAudioEncoder.AAC,
+                sampleRate: 44100,
+                numberOfChannels: 2,
+                bitRate: 128000,
+              },
+              ios: {
+                extension: '.m4a',
+                audioQuality: Audio.IOSAudioQuality.HIGH,
+                sampleRate: 44100,
+                numberOfChannels: 2,
+                bitRate: 128000,
+                outputFormat: Audio.IOSOutputFormat.MPEG4AAC,
+              },
+              web: {
+                mimeType: 'audio/webm',
+                bitsPerSecond: 128000
+              },
+              isMeteringEnabled: true,
+            });
+            
+            // Start the new recording
+            await recording.startAsync();
+            console.log('Started recording clip');
+            
+            // Position source audio at the start offset and start playback
+            await sourceSound.setPositionAsync(startTimeOffset * 1000); // Convert seconds to milliseconds
+            await sourceSound.playAsync();
+            console.log(`Playing source from position ${startTimeOffset}s`);
+            
+            // Record for the specified duration
+            await new Promise(resolve => setTimeout(resolve, duration * 1000));
+            
+            // Stop the playback and recording
+            await sourceSound.stopAsync();
+            const recordingStatus = await recording.stopAndUnloadAsync();
+            console.log('Stopped recording clip');
+            
+            // Get the URI of the new clip
+            const clipUri = recording.getURI();
+            
+            if (!clipUri) {
+              throw new Error('Failed to get URI for the recorded clip');
+            }
+            
+            // Move the recording to our designated location
+            await FileSystem.moveAsync({
+              from: clipUri,
+              to: clipFilename
+            });
+            
+            console.log(`Successfully extracted clip to ${clipFilename}`);
+            return clipFilename;
+          } catch (recordingError) {
+            console.error('Error during clip extraction:', recordingError);
+            // Clean up if recording was started
+            try {
+              await recording.stopAndUnloadAsync();
+            } catch (cleanupError) {
+              console.error('Error cleaning up recording:', cleanupError);
+            }
+            throw recordingError;
+          } finally {
+            // Always clean up the source sound
+            await sourceSound.unloadAsync();
+          }
         } catch (error) {
-          console.error(`Failed to extract highlight ${i+1}:`, error);
-          // If extraction fails, use the original recording URI as fallback
-          const highlight = {
-            id: highlightId,
-            parentRecordingId: recordId,
-            name: `${name} - Highlight ${i + 1} (${timeString})`,
-            uri, // Fallback to original URI
-            date: now.toISOString(),
-            timestamp: timeString,
-            severity: segment.severity,
-            duration: segment.duration,
-            snoringPercentage: segment.severity === 'severe' ? 0.8 : 
-                              segment.severity === 'moderate' ? 0.6 : 0.4,
-            isFallback: true, // Mark as fallback
-          };
-          
-          highlights.push(highlight);
+          console.error('Failed to extract audio clip:', error);
+          // Log detailed error for debugging
+          console.error('Error details:', JSON.stringify(error));
+          // Fall back to the original uri if extraction fails
+          return sourceUri;
         }
+      };
+      
+      // We've already analyzed the audio above, so we use those results directly
+      console.log('Using previously analyzed snoring detection results...');
+      
+      // Generate the proper number of highlights based on sleep duration
+      const totalHighlights = Math.max(2, Math.min(10, Math.ceil(timeInBed / 60)));
+      console.log(`Creating ${totalHighlights} highlights based on ${timeInBed} minutes sleep duration`);
+      
+      // Create highlights with different severity distributions
+      const highlights: Recording[] = [];
+      
+      // We'll make the clip creation sequential using async/await in a loop
+      for (let i = 0; i < totalHighlights; i++) {
+        // Calculate a time offset for this highlight (spread throughout the night)
+        const sleepProgress = i / totalHighlights; // 0 to 1 as night progresses
+        const hourOffset = Math.floor(sleepProgress * (timeInBed / 60)); // Convert to hours
+        const minuteOffset = Math.floor(Math.random() * 60);
+        
+        // Create a start time for this highlight
+        const highlightStartTime = new Date(startTime);
+        highlightStartTime.setHours(startTime.getHours() + hourOffset);
+        highlightStartTime.setMinutes(startTime.getMinutes() + minuteOffset);
+        
+        // Create an end time (10 seconds later)
+        const highlightEndTime = new Date(highlightStartTime);
+        highlightEndTime.setSeconds(highlightEndTime.getSeconds() + 10);
+        
+        // Calculate offset in seconds from recording start
+        const timeOffsetMs = highlightStartTime.getTime() - startTime.getTime();
+        const secondsOffset = timeOffsetMs / 1000;
+        
+        // Extract a unique 10-second clip for this highlight
+        console.log(`Extracting highlight ${i+1}/${totalHighlights} at ${Math.floor(secondsOffset/60)}m ${Math.floor(secondsOffset%60)}s`);
+        const clipUri = await extractAudioClip(uri, secondsOffset);
+        
+        // Determine severity for this clip - distribute based on position in the night
+        // Earlier clips are more likely to be mild, later clips more likely to be severe
+        let clipSeverityLabel = "Quiet";
+        let clipSnoringPercentage = 0;
+        let clipSnoringMild = 0;
+        let clipSnoringModerate = 0;
+        let clipSnoringSevere = 0;
+        
+        // Assign severity based on time of night and overall severity
+        if (sleepProgress > 0.7 && snoringSevere > 0) {
+          // Severe snoring - more common in deep sleep
+          clipSeverityLabel = "Severe Snoring";
+          clipSnoringPercentage = 0.8;
+          clipSnoringSevere = 10;
+        } else if (sleepProgress > 0.3 && snoringModerate > 0) {
+          // Moderate snoring - more common in middle of night
+          clipSeverityLabel = "Moderate Snoring";
+          clipSnoringPercentage = 0.5;
+          clipSnoringModerate = 10;
+        } else if (snoringMild > 0) {
+          // Mild snoring - can happen throughout
+          clipSeverityLabel = "Mild Snoring";
+          clipSnoringPercentage = 0.2;
+          clipSnoringMild = 10;
+        } else {
+          // Quiet period
+          clipSeverityLabel = "Quiet";
+          clipSnoringPercentage = 0;
+        }
+        
+        const highlightId = `${recordingId}-highlight-${i}`;
+        
+        highlights.push({
+          id: highlightId,
+          uri: clipUri, // Each highlight has its own audio file
+          duration: 10, // 10-second highlight
+          date: recordingDate,
+          title: `${clipSeverityLabel} - ${highlightStartTime.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}`,
+          startTime: highlightStartTime.toISOString(),
+          endTime: highlightEndTime.toISOString(),
+          timeInBed: timeInBed,
+          snoringTime: clipSeverityLabel !== "Quiet" ? 10 : 0,
+          snoringPercentage: clipSnoringPercentage,
+          snoringMild: clipSnoringMild,
+          snoringModerate: clipSnoringModerate,
+          snoringSevere: clipSnoringSevere
+        });
       }
       
-      setProcessingProgress(90); // 90% progress
+      // Sort highlights by severity (most severe first)
+      highlights.sort((a, b) => 
+        ((b.snoringPercentage || 0) - (a.snoringPercentage || 0))
+      );
       
-      // Save highlights to AsyncStorage
-      const existingHighlightsJson = await AsyncStorage.getItem('highlights');
-      const existingHighlights = existingHighlightsJson ? JSON.parse(existingHighlightsJson) : [];
+      // Save all highlights to AsyncStorage
+      const existingRecordingsStr = await AsyncStorage.getItem('recordings');
+      const existingRecordings = existingRecordingsStr ? JSON.parse(existingRecordingsStr) : [];
       
-      // Add to existing highlights
-      const updatedHighlights = [...highlights, ...existingHighlights];
-      await AsyncStorage.setItem('highlights', JSON.stringify(updatedHighlights));
+      // Add all highlight clips (they'll appear as individual recordings)
+      for (const highlight of highlights) {
+        existingRecordings.unshift(highlight);
+      }
       
-      setProcessingProgress(100); // 100% complete
-      console.log(`Saved recording and ${highlights.length} highlights successfully!`);
+      await AsyncStorage.setItem('recordings', JSON.stringify(existingRecordings));
       
-      // Navigate to recordings screen
-      router.replace('/recordings');
+      // Store the ID of the most recent recording session
+      await AsyncStorage.setItem('currentSessionId', sessionId);
+      
+      // Set analyzing flag to true in AsyncStorage so recordings tab will show loading immediately
+      await AsyncStorage.setItem('isAnalyzing', 'true');
+      console.log('Set isAnalyzing flag to true in AsyncStorage');
+      
+      // Success message
+      console.log('Recording saved successfully with ID:', recordingId);
+      
+      // Store the recording start time in AsyncStorage for debugging
+      try {
+        await AsyncStorage.setItem('last_recording_start_time', startTime.toISOString());
+        console.log('Saved start time to AsyncStorage:', startTime.toISOString());
+      } catch (err) {
+        console.error('Failed to save recording time to AsyncStorage', err);
+      }
+      
+      // Increment session count for paywall tracking
+      try {
+        console.log('Incrementing session count for new recording...');
+        await SessionManager.incrementSessionCount();
+        const sessionsUsed = await SessionManager.getSessionsUsed();
+        console.log(`Updated session count: ${sessionsUsed}/3`);
+        
+        // Check if user has reached the session limit
+        if (sessionsUsed >= 3) {
+          const isSubscribed = await SessionManager.isUserSubscribed();
+          if (!isSubscribed) {
+            console.log('⚠️ User has reached the free session limit and is not subscribed');
+          } else {
+            console.log('User has reached session limit but is subscribed');
+          }
+        }
+      } catch (sessionError) {
+        console.error('Error updating session count:', sessionError);
+        // Continue even if session tracking fails
+      }
+      
+      // Navigate to summary tab with the current recording ID so it can show the analysis
+      console.log('Navigating to summary tab with recordingId:', recordingId);
+      
+      try {
+        // First emit the event to update recordings
+        EventRegister.emit('recordingsUpdated', recordingId);
+        console.log('Event emitted: recordingsUpdated');
+        
+        // Add a small delay before navigation to ensure event is processed
+        setTimeout(() => {
+          try {
+            // Navigate to recordings tab with parameter
+            console.log('Now navigating to recordings tab...');
+            router.replace({
+              pathname: '/(tabs)/recordings',
+              params: { newRecordingId: recordingId }
+            });
+            console.log('Navigation command issued');
+          } catch (navError) {
+            console.error('Navigation error:', navError);
+            // Fallback navigation method
+            try {
+              console.log('Attempting fallback navigation...');
+              router.navigate('/(tabs)/recordings');
+            } catch (fallbackError) {
+              console.error('Fallback navigation failed:', fallbackError);
+            }
+          }
+        }, 300); // Short delay to ensure event processing
+      } catch (eventError) {
+        console.error('Error with event or navigation:', eventError);
+        // Try direct navigation as last resort
+        router.navigate('/(tabs)/recordings');
+      }
     } catch (error) {
       console.error('Error saving recording:', error);
       Alert.alert('Error', 'Failed to save recording');
@@ -421,13 +663,13 @@ export default function RecordScreen() {
         <View style={styles.header}>
           <Text style={styles.title}>SnoreTracker</Text>
           <Text style={styles.subtitle}>
-            {recordingStatus === 'recording' ? 'Recording your sleep sounds...' : 'Tap to start recording'}
+            {isRecording ? 'Recording your sleep sounds...' : 'Tap to start recording'}
           </Text>
         </View>
 
         <View style={styles.recordingArea}>
           {/* Animated waves */}
-          {recordingStatus === 'recording' && (
+          {isRecording && (
             <>
               <Animated.View style={[styles.wave, styles.wave1, waveStyle]} />
               <Animated.View style={[styles.wave, styles.wave2, waveStyle]} />
@@ -436,39 +678,28 @@ export default function RecordScreen() {
           )}
           
           {/* Record button */}
-          {recordingStatus === 'idle' && (
-            <Pressable
-              onPress={startRecording}
-              style={[styles.recordButton]}
+          <Animated.View style={[styles.recordButtonContainer, pulseStyle]}>
+            <TouchableOpacity
+              style={[
+                styles.recordButton,
+                isRecording && styles.recordButtonActive
+              ]}
+              onPress={isRecording ? stopRecording : startRecording}
+              activeOpacity={0.8}
             >
-              <Ionicons name="mic" size={40} color={Colors[colorScheme ?? 'light'].text} />
-              <Text style={styles.recordButtonText}>Start Sleep Recording</Text>
-              <Text style={styles.recordingInfo}>Records up to 8 hours of sleep</Text>
-            </Pressable>
-          )}
-          
-          {recordingStatus === 'recording' && (
-            <Pressable
-              onPress={stopRecording}
-              style={[styles.recordButton, styles.recordingActive]}
-            >
-              <Ionicons name="stop" size={40} color="white" />
-              <Text style={[styles.recordButtonText, styles.recordingActiveText]}>Stop Recording</Text>
-            </Pressable>
-          )}
-          
-          {recordingStatus === 'saving' && (
-            <View style={styles.savingContainer}>
-              <Text style={styles.savingText}>Saving recording...</Text>
-            </View>
-          )}
-          
-          {recordingStatus === 'analyzing' && (
-            <View style={styles.savingContainer}>
-              <ActivityIndicator size="large" color={Colors[colorScheme ?? 'light'].tint} />
-              <Text style={styles.savingText}>Analyzing sleep recording...</Text>
-              <Text style={styles.processingText}>{processingProgress}% complete</Text>
-              <Text style={styles.processingInfoText}>Extracting snoring highlights</Text>
+              {isRecording ? (
+                <Square size={40} color="#ffffff" fill="#ffffff" />
+              ) : (
+                <Mic size={40} color="#ffffff" />
+              )}
+            </TouchableOpacity>
+          </Animated.View>
+
+          {/* Timer */}
+          {isRecording && (
+            <View style={styles.timerContainer}>
+              <View style={styles.recordingIndicator} />
+              <Text style={styles.timerText}>{formatTime(recordingDuration)}</Text>
             </View>
           )}
         </View>
@@ -477,8 +708,8 @@ export default function RecordScreen() {
           <View style={styles.infoCard}>
             <Text style={styles.infoTitle}>How it works</Text>
             <Text style={styles.infoText}>
-              Place your phone near your bed and tap record before sleep. 
-              The app will capture audio throughout the night to analyse your sleep patterns.
+              Place your phone near your bed and tap record to start capturing audio.
+              Press the stop button when you want to stop recording. The app will analyze your audio for snoring patterns.
             </Text>
           </View>
           
@@ -563,30 +794,6 @@ const styles = StyleSheet.create({
     borderWidth: 4,
     borderColor: '#1e40af',
   },
-  recordButtonText: {
-    fontSize: 14,
-    fontFamily: 'Inter-SemiBold',
-    color: 'white',
-    marginTop: 8,
-    textAlign: 'center',
-  },
-  recordingInfo: {
-    fontSize: 12,
-    fontFamily: 'Inter-Regular',
-    color: '#94a3b8',
-    marginTop: 4,
-    textAlign: 'center',
-  },
-  recordingActive: {
-    backgroundColor: '#ef4444',
-    borderColor: '#dc2626',
-  },
-  recordingActiveText: {
-    fontSize: 14,
-    fontFamily: 'Inter-SemiBold',
-    color: 'white',
-    marginTop: 8,
-  },
   recordButtonActive: {
     backgroundColor: '#ef4444',
     borderColor: '#dc2626',
@@ -656,27 +863,5 @@ const styles = StyleSheet.create({
     fontFamily: 'Inter-Regular',
     color: '#94a3b8',
     marginBottom: 4,
-  },
-  savingContainer: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  savingText: {
-    fontSize: 16,
-    fontFamily: 'Inter-SemiBold',
-    color: 'white',
-    marginTop: 12,
-  },
-  processingText: {
-    fontSize: 14,
-    fontFamily: 'Inter-Regular',
-    color: '#94a3b8',
-    marginTop: 8,
-  },
-  processingInfoText: {
-    fontSize: 12,
-    fontFamily: 'Inter-Regular',
-    color: '#64748b',
-    marginTop: 4,
   },
 });

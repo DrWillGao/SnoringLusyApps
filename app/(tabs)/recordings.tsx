@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
+import Animated, { useSharedValue, withTiming, withRepeat, withSequence, useAnimatedStyle } from 'react-native-reanimated';
+import { EventRegister } from 'react-native-event-listeners';
 import { 
   View,
   Text,
@@ -17,7 +19,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Audio, InterruptionModeIOS, InterruptionModeAndroid } from 'expo-av';
 import { Play, Pause, Trash2, Clock, Calendar, Timer, Bed, Volume2 } from 'lucide-react-native';
 import WaveformVisualizer from '../../components/WaveformVisualizer';
-import { useRouter, useFocusEffect } from 'expo-router';
+import { useRouter, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import PaywallOverlay from '../../components/PaywallOverlay';
 import { IAPManager, SessionManager, IAP_KEYS } from '../../utils/iapUtils';
 import { DeviceStorage } from '../../utils/deviceStorage';
@@ -61,6 +63,34 @@ const formatTimeToLocal = (timeString: string): string => {
 }
 
 export default function RecordingsScreen() {
+  // Function to animate dots in sequence - improved for reliability
+  const startDotAnimation = () => {
+    console.log('Starting dot animation sequence');
+    // Reset all animations first to ensure they run properly
+    for (let i = 0; i < 4; i++) {
+      dotAnimations[i].value = 0.3;
+    }
+    
+    // Simple but effective animation pattern for each dot
+    const animateDot = (index: number) => {
+      console.log(`Animating dot ${index}`);
+      dotAnimations[index].value = withRepeat(
+        withSequence(
+          withTiming(1, { duration: 300 }),
+          withTiming(0.3, { duration: 300 })
+        ),
+        -1, // Repeat indefinitely
+        false, // Don't reverse
+        () => console.log(`Animation loop for dot ${index}`) 
+      );
+    };
+    
+    // Start animations with slight delays
+    animateDot(0);
+    setTimeout(() => animateDot(1), 200);
+    setTimeout(() => animateDot(2), 400);
+    setTimeout(() => animateDot(3), 600);
+  };
   const [recordings, setRecordings] = useState<Recording[]>([]);
   const [allRecordings, setAllRecordings] = useState<Recording[]>([]); // Store all recordings
   const [currentSound, setCurrentSound] = useState<Audio.Sound>();
@@ -74,7 +104,18 @@ export default function RecordingsScreen() {
   const [sessionCountUpdated, setSessionCountUpdated] = useState<boolean>(false); // Track if session count was updated
   const [deviceId, setDeviceId] = useState<string>('Loading...');
   const [sessionCount, setSessionCount] = useState<number>(0);
+  const [newRecordingId, setNewRecordingId] = useState<string | null>(null);
+  const [analyzing, setAnalyzing] = useState<boolean>(false);
+  
+  // Animated values for loading dots with default values
+  const dotAnimations = [
+    useSharedValue(0.3),
+    useSharedValue(0.3),
+    useSharedValue(0.3),
+    useSharedValue(0.3),
+  ];
   const router = useRouter();
+  const params = useLocalSearchParams();
 
   // Initialize IAP connection when the app starts
   useEffect(() => {
@@ -134,12 +175,72 @@ export default function RecordingsScreen() {
   // Initial load
   useEffect(() => {
     loadRecordings();
+    
+    // Setup event listener for new recordings
+    console.log('Setting up event listener for recordingsUpdated events');
+    const eventListener = EventRegister.addEventListener('recordingsUpdated', (recordingId: string) => {
+      console.log('Event received: recordingsUpdated with ID:', recordingId);
+      setNewRecordingId(recordingId);
+      loadRecordings();
+    }) as string;
+    
+    // Clean up event listener
+    return () => {
+      EventRegister.removeEventListener(eventListener);
+      console.log('Removed recordingsUpdated event listener');
+    };
   }, []);
+
+  // Check for analyzing state as soon as component mounts
+  useEffect(() => {
+    const checkAnalyzingState = async () => {
+      try {
+        const isAnalyzing = await AsyncStorage.getItem('isAnalyzing');
+        if (isAnalyzing === 'true') {
+          console.log('Found isAnalyzing flag on component mount - showing loading screen immediately');
+          setAnalyzing(true);
+          // Force a short delay before starting animation to ensure UI is ready
+          setTimeout(() => {
+            console.log('Starting dot animation after short delay');
+            startDotAnimation();
+          }, 100);
+        }
+      } catch (error) {
+        console.error('Error checking analyzing state:', error);
+      }
+    };
+    
+    checkAnalyzingState();
+  }, []);
+  
+  // Watch for changes to the analyzing state
+  useEffect(() => {
+    if (analyzing) {
+      console.log('Analyzing state is now true - starting animation');
+      // Start animation with small delay to ensure UI is ready
+      setTimeout(() => startDotAnimation(), 100);
+    }
+  }, [analyzing]);
 
   // Automatically refresh when screen comes into focus
   useFocusEffect(
     React.useCallback(() => {
       console.log('Recordings screen in focus - automatically refreshing data');
+      
+      // Get any parameters passed to this screen using useLocalSearchParams hook
+      const recordingIdParam = params.newRecordingId;
+      if (recordingIdParam) {
+        console.log('Received newRecordingId parameter:', recordingIdParam);
+        setNewRecordingId(typeof recordingIdParam === 'string' ? recordingIdParam : null);
+        
+        // Show analyzing message when we have a new recording ID parameter
+        setAnalyzing(true);
+        console.log('Starting analysis for new recording...');
+        
+        // Start the animation for the loading dots
+        startDotAnimation();
+      }
+      
       loadRecordings();
       return () => {};
     }, [])
@@ -187,28 +288,42 @@ export default function RecordingsScreen() {
 
   const loadRecordings = async () => {
     try {
-      const recordingsJson = await AsyncStorage.getItem('recordings');
-      console.log('Loaded recordings from storage');
+      setRefreshing(true);
+      console.log('Loading recordings from storage...');
+      const recordingsData = await AsyncStorage.getItem('recordings');
+      const parsedRecordings = recordingsData ? JSON.parse(recordingsData) : [];
       
-      if (recordingsJson) {
+      console.log(`Found ${parsedRecordings.length} recordings in storage`);
+      
+      if (recordingsData) {
         try {
-          const parsedRecordings = JSON.parse(recordingsJson);
+          const parsedRecordings = JSON.parse(recordingsData);
           
           // Type assertion to ensure parsedRecordings is treated as Recording[]  
           const typedRecordings = parsedRecordings as Recording[];
           
-          // Debug time values
+          // Debug recording data to help diagnose issues
+          console.log(`Total recordings loaded: ${typedRecordings.length}`);
           typedRecordings.forEach((rec: Recording, i: number) => {
             console.log(`Recording ${i}: ID=${rec.id}`);
+            console.log(`  date: ${rec.date}`);
+            console.log(`  uri: ${rec.uri}`);
             console.log(`  startTime: ${rec.startTime || 'MISSING'}`);
             console.log(`  formatted startTime: ${rec.startTime ? formatTimeToLocal(rec.startTime) : 'N/A'}`);
           });
           
-          // Limit to most recent 10 recordings
-          const limitedRecordings = typedRecordings.slice(0, 10);
+          // Analyze all recordings for snoring
+          const analyzedRecordings = await analyzeRecordingsForSnoring(typedRecordings);
           
-          // Analyze recordings for snoring
-          const analyzedRecordings = await analyzeRecordingsForSnoring(limitedRecordings);
+          // Calculate the duration of each session
+          const sessionDurations = new Map<string, number>();
+          analyzedRecordings.forEach((rec: Recording) => {
+            if (!sessionDurations.has(rec.date)) {
+              // Initialize with the duration of this recording
+              sessionDurations.set(rec.date, rec.timeInBed || 0);
+            }
+          });
+          console.log('Session durations:', Object.fromEntries(sessionDurations));
           
           setAllRecordings(analyzedRecordings);
           
@@ -221,11 +336,21 @@ export default function RecordingsScreen() {
             const mostRecent = uniqueDates[0];
             setCurrentSession(mostRecent);
             
-            // Filter recordings for current session
+            // Filter recordings for selected session
             const sessionRecordings = analyzedRecordings.filter(
               (recording: Recording) => recording.date === mostRecent
             );
-            setRecordings(sessionRecordings);
+            
+            // Calculate how many highlights to show based on session duration
+            // Short sessions show fewer highlights, longer sessions show more
+            const sessionDuration = sessionDurations.get(mostRecent) || 0;
+            const maxHighlightsToShow = Math.max(2, Math.min(10, Math.ceil(sessionDuration / 60))); // 1 per hour, min 2, max 10
+            
+            console.log(`Session ${mostRecent} duration: ${sessionDuration} minutes, showing up to ${maxHighlightsToShow} highlights`);
+            
+            // Limit the number of highlights shown for this session
+            const limitedSessionRecordings = sessionRecordings.slice(0, maxHighlightsToShow);
+            setRecordings(limitedSessionRecordings);
             setSessionIndex(0); // Reset to first (most recent) session
           }
         } catch (parseError) {
@@ -236,6 +361,16 @@ export default function RecordingsScreen() {
       console.error('Error loading recordings:', error);
     } finally {
       setRefreshing(false);
+      // Hide analyzing message once loading is complete
+      setAnalyzing(false);
+      
+      // Clear the analyzing flag in AsyncStorage
+      try {
+        await AsyncStorage.removeItem('isAnalyzing');
+        console.log('Cleared isAnalyzing flag');
+      } catch (clearError) {
+        console.error('Error clearing isAnalyzing flag:', clearError);
+      }
     }
   };
 
@@ -324,11 +459,23 @@ export default function RecordingsScreen() {
       const targetSession = uniqueSessions[newIndex];
       setCurrentSession(targetSession);
       
-      // Update displayed recordings for the selected session
+      // Get all recordings for this session
       const sessionRecordings = allRecordings.filter(
         (recording: Recording) => recording.date === targetSession
       );
-      setRecordings(sessionRecordings);
+      
+      // Calculate session duration
+      const sessionDuration = sessionRecordings[0]?.timeInBed || 0;
+      
+      // Calculate how many highlights to show based on session duration
+      // Show approximately 1 highlight per hour of sleep, minimum 2, maximum 10
+      const maxHighlightsToShow = Math.max(2, Math.min(10, Math.ceil(sessionDuration / 60)));
+      
+      console.log(`Session ${targetSession} duration: ${sessionDuration} minutes, showing up to ${maxHighlightsToShow} highlights`);
+      
+      // Limit the number of highlights shown
+      const limitedSessionRecordings = sessionRecordings.slice(0, maxHighlightsToShow);
+      setRecordings(limitedSessionRecordings);
       console.log(`Navigated to session ${formatSessionDate(targetSession)}`);
     }
   };
@@ -341,11 +488,23 @@ export default function RecordingsScreen() {
       const targetSession = uniqueSessions[newIndex];
       setCurrentSession(targetSession);
       
-      // Update displayed recordings for the selected session
+      // Get all recordings for this session
       const sessionRecordings = allRecordings.filter(
         (recording: Recording) => recording.date === targetSession
       );
-      setRecordings(sessionRecordings);
+      
+      // Calculate session duration
+      const sessionDuration = sessionRecordings[0]?.timeInBed || 0;
+      
+      // Calculate how many highlights to show based on session duration
+      // Show approximately 1 highlight per hour of sleep, minimum 2, maximum 10
+      const maxHighlightsToShow = Math.max(2, Math.min(10, Math.ceil(sessionDuration / 60)));
+      
+      console.log(`Session ${targetSession} duration: ${sessionDuration} minutes, showing up to ${maxHighlightsToShow} highlights`);
+      
+      // Limit the number of highlights shown
+      const limitedSessionRecordings = sessionRecordings.slice(0, maxHighlightsToShow);
+      setRecordings(limitedSessionRecordings);
       console.log(`Navigated to session ${formatSessionDate(targetSession)}`);
     }
   };
@@ -511,10 +670,32 @@ export default function RecordingsScreen() {
           />
         )}
         
-        <View style={styles.header}>
-          <Text style={styles.title}>Sleep Summary</Text>
-          
-          {/* Debug information - sessions used & device ID */}
+        {analyzing ? (
+          <View style={styles.analyzingContainer}>
+            <ActivityIndicator size="large" color="#4285F4" />
+            <Text style={styles.analyzingText}>analysing sleep session</Text>
+            
+            {/* Progress dots animation */}
+            <View style={styles.progressDotsContainer}>
+              {[0, 1, 2, 3].map((i) => (
+                <Animated.View 
+                  key={i}
+                  style={[styles.progressDot, 
+                    { opacity: dotAnimations[i].value }]}
+                />
+              ))}
+            </View>
+            
+            <Text style={styles.analyzingInfoText}>
+              Detecting snoring patterns and sleep quality...
+            </Text>
+          </View>
+        ) : (
+          <>
+            <View style={styles.header}>
+              <Text style={styles.title}>Sleep Summary</Text>
+              
+              {/* Debug information - sessions used & device ID */}
           <View style={styles.debugContainer}>
             <Text style={styles.debugText}>
               Sessions: {sessionCount}/{IAP_KEYS.MAX_FREE_SESSIONS} | ID: {deviceId}
@@ -525,9 +706,9 @@ export default function RecordingsScreen() {
               <Text style={styles.resetButtonText}>Reset</Text>
             </TouchableOpacity>
           </View>
-        </View>
+            </View>
 
-        <View style={styles.sessionNavigation}>
+            <View style={styles.sessionNavigation}>
           <TouchableOpacity 
             style={styles.navigationButton}
             onPress={navigateToPreviousSession}
@@ -741,6 +922,8 @@ export default function RecordingsScreen() {
             ))
           )}
         </ScrollView>
+          </>
+        )}
       </SafeAreaView>
     </LinearGradient>
   );
@@ -749,6 +932,40 @@ export default function RecordingsScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+  },
+  analyzingContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingVertical: 100,
+  },
+  analyzingText: {
+    marginTop: 20,
+    fontSize: 24,
+    color: '#ffffff',
+    fontWeight: '600',
+  },
+  analyzingInfoText: {
+    marginTop: 30,
+    fontSize: 14,
+    color: '#cccccc',
+    textAlign: 'center',
+    width: '80%',
+  },
+  progressDotsContainer: {
+    flexDirection: 'row',
+    marginTop: 20,
+    height: 10,
+  },
+  progressDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: '#4285F4',
+    marginHorizontal: 5,
+  },
+  progressDotActive: {
+    opacity: 1,
   },
   safeArea: {
     flex: 1,
